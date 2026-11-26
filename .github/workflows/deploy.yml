@@ -1,0 +1,77 @@
+name: Deploy
+
+# Runs after a merge to main. Builds one image, then promotes the same
+# image through dev -> staging -> prod. Staging and prod wait for a
+# manual approval (set "Required reviewers" on those GitHub environments).
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # needed for OIDC login to AWS, no long-lived keys
+
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
+jobs:
+  build-and-push:
+    # Skip cleanly on forks or before AWS is set up
+    if: vars.AWS_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set image tag
+        id: meta
+        run: |
+          echo "image=${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.image }}
+          build-args: |
+            APP_VERSION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-dev:
+    needs: build-and-push
+    uses: ./.github/workflows/_deploy-ecs.yml
+    with:
+      environment: dev
+      image: ${{ needs.build-and-push.outputs.image }}
+
+  deploy-staging:
+    needs: [build-and-push, deploy-dev]
+    uses: ./.github/workflows/_deploy-ecs.yml
+    with:
+      environment: staging
+      image: ${{ needs.build-and-push.outputs.image }}
+
+  deploy-prod:
+    needs: [build-and-push, deploy-staging]
+    uses: ./.github/workflows/_deploy-ecs.yml
+    with:
+      environment: prod
+      image: ${{ needs.build-and-push.outputs.image }}
