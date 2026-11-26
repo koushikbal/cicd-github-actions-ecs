@@ -10,7 +10,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 FROM python:3.12-slim
 ARG APP_VERSION=dev
 WORKDIR /app
-RUN useradd --create-home --uid 10001 appuser
+# Pull in OS security patches released since the base image was built
+# hadolint ignore=DL3005
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 10001 appuser
 COPY --from=build /venv /venv
 COPY app/ ./app/
 ENV PATH="/venv/bin:$PATH" \
